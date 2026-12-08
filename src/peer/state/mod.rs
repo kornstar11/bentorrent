@@ -455,10 +455,20 @@ impl TorrentProcessor {
 
                 combined_peers.append(&mut peers_that_left);
 
-                for (peer_id, choked) in combined_peers {
-                    if let Some(peer) = locked_state.torrent_state.peers.get_mut(&peer_id) {
-                        peer.choked = choked;
-                    }
+                let chokes_to_send = combined_peers
+                    .into_iter()
+                    .map(|(peer_id, choked)| {
+                        if let Some(peer) = locked_state.torrent_state.peers.get_mut(&peer_id) {
+                            peer.choked = choked;
+                        }
+                        (peer_id, choked)
+
+                    })
+                    .collect::<Vec<_>>();
+                // unlocking over async boundry
+                drop(locked_state);
+
+                for (peer_id, choked) in chokes_to_send {
                     if let Some(tx) = peer_to_tx.get(&peer_id) {
                         let msg = match choked {
                             true => FlagMessages::Choke,
