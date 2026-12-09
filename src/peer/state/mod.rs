@@ -295,19 +295,17 @@ pub struct TorrentProcessor {
     torrent: V1Torrent,
     torrent_state: TorrentState,
     io: IoHandler,
-    config: Config,
 }
 
 impl TorrentProcessor {
     pub fn new(config: Config, our_id: InternalPeerId, torrent: V1Torrent, io: IoHandler) -> Self {
         let torrent_state =
-            TorrentState::new(&torrent.info.pieces, config.clone());
+            TorrentState::new(&torrent.info.pieces, config);
         Self {
             our_id,
             torrent,
             torrent_state,
             io,
-            config,
         }
     }
     fn into(self) -> (InnerTorrentState, IoHandler) {
@@ -324,7 +322,7 @@ impl TorrentProcessor {
             "torrent state processor starting... {}",
             hex::encode(self.our_id.as_ref())
         );
-        let config = self.config.clone();
+        let config = self.torrent_state.config.clone();
         let (state, io) = self.into();
         let state = Arc::new(Mutex::new(state));
         let mut peer_to_tx: PeerToSender = HashMap::new();
