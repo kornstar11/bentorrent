@@ -9,7 +9,6 @@ use crate::peer::io::IoHandler;
 use crate::peer::protocol::{FlagMessages, Handshake};
 use crate::peer::state::peer::{PeerConnectionParams, run_peer_connection};
 use crate::peer::state::piece::PieceBlockTracker;
-use crate::unlock_and_send;
 use anyhow::Result;
 use bytes::BytesMut;
 use futures::StreamExt;
