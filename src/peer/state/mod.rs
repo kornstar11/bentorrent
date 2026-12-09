@@ -515,17 +515,17 @@ impl TorrentProcessor {
             let to_deq = locked_state.torrent_state.config.max_deque_responses;
             let mut deque = vec![];
             let mut dequed_cnt = 0;
-            while let Some(dq) = locked_state
-                .torrent_state
-                .outstanding_peer_requests
-                .pop_front()
-            {
-                if dequed_cnt >= to_deq {
-                    break;
+            while dequed_cnt < to_deq {
+                if let Some(dq) = locked_state
+                    .torrent_state
+                    .outstanding_peer_requests
+                    .pop_front() {
+                        dequed_cnt += 1;
+                        deque.push(dq);
+                        continue;
                 }
-                dequed_cnt += 1;
-                deque.push(dq);
-            }
+                break;
+            } 
             deque
         };
 
