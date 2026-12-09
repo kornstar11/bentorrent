@@ -302,7 +302,7 @@ pub struct TorrentProcessor {
 impl TorrentProcessor {
     pub fn new(config: Config, our_id: InternalPeerId, torrent: V1Torrent, io: IoHandler) -> Self {
         let torrent_state =
-            TorrentState::new(&torrent.info.pieces, config);
+            TorrentState::new(&torrent.info.pieces, config.clone());
         Self {
             our_id,
             torrent,

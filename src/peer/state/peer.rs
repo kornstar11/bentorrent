@@ -30,9 +30,10 @@ pub async fn run_peer_connection(params: PeerConnectionParams) -> Result<()> {
 }
 
 async fn keep_alive_task(tx: Sender<Messages>, keep_alive_seconds: usize) {
-    while let Ok(_) = tx.send(Messages::KeepAlive).await {
-        log::trace!("Keep-alive sent...");
+    loop {
         let _ = sleep(Duration::from_secs(keep_alive_seconds as _)).await; // todo config
+        if let Err(_) = tx.send(Messages::KeepAlive).await {break;}
+        log::trace!("Keep-alive sent...");
     }
 }
 ///
