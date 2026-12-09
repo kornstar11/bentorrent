@@ -15,6 +15,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::sync::{Mutex, mpsc};
@@ -149,6 +150,7 @@ struct TorrentState {
     block_peer_map: PeerPieceMap,
     peers: HashMap<InternalPeerId, InternalPeerState>,
     outstanding_peer_requests: VecDeque<PeerRequestedPiece>,
+    peer_requests_dequed: Arc<AtomicUsize>,
 }
 
 impl TorrentState {
@@ -164,6 +166,10 @@ impl TorrentState {
         if !self.peers.contains_key(&peer_id) {
             let _ = self.peers.insert(peer_id, InternalPeerState::default());
         }
+    }
+
+    pub fn get_peer_requests_dequed(&self) -> usize {
+        self.peer_requests_dequed.load(Ordering::Relaxed)
     }
 
     pub fn set_peer_choked_us(&mut self, peer_id: InternalPeerId, choked: bool) {
@@ -397,12 +403,13 @@ impl TorrentProcessor {
                     let expired = locked_state.torrent_state.piece_block_tracking.remove_expired();
                     let pieces_completed = locked_state.torrent_state.piece_block_tracking.pieces_completed_len();
                     let percent_completed = ((pieces_completed as f64) / (locked_state.torrent.info.pieces.len() as f64)) * 100.0;
-                    log::info!("Timer stats: pieces_not_started={}, outstanding_requests={}, outstanding_pieces={} pieces_finished={}, percent_finished={}",
+                    log::info!("Timer stats: pieces_not_started={}, outstanding_requests={}, outstanding_pieces={} pieces_finished={}, percent_finished={}, peer_requests_dequed={}",
                         locked_state.torrent_state.piece_block_tracking.pieces_not_started().len(),
                         locked_state.torrent_state.piece_block_tracking.downloading_requests_len(),
                         locked_state.torrent_state.piece_block_tracking.outstanding_pieces_len(),
                         pieces_completed,
-                        percent_completed
+                        percent_completed,
+                        locked_state.torrent_state.get_peer_requests_dequed()
                     );
 
                     if !expired.is_empty() { // TODO handle expired requests
@@ -526,8 +533,9 @@ impl TorrentProcessor {
         peer_to_tx: &mut PeerToSender,
         io: IoHandler,
     ) -> Result<()> {
-        let dequed = { // we do this inside a block to allow the lock to close once we deque the requests.
+        let (dequed, inner_peer_requests_dequed) = { // we do this inside a block to allow the lock to close once we deque the requests.
             let mut locked_state = state.lock().await;
+            let inner_peer_requests_dequed = Arc::clone(&locked_state.torrent_state.peer_requests_dequed);
             let to_deq = locked_state.torrent_state.config.max_deque_responses;
             let mut deque = vec![];
             let mut dequed_cnt = 0;
@@ -542,7 +550,7 @@ impl TorrentProcessor {
                 }
                 break;
             } 
-            deque
+            (deque, inner_peer_requests_dequed)
         };
 
         for dq in dequed {
@@ -557,7 +565,9 @@ impl TorrentProcessor {
                     .await
                 {
                     log::debug!("Missing peer...");
+                    continue;
                 }
+                let _ = Arc::clone(&inner_peer_requests_dequed).fetch_add(1, Ordering::Relaxed);
             }
         }
 
