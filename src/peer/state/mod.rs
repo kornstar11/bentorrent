@@ -122,10 +122,21 @@ impl PeerPieceMap {
 }
 ///
 ///
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct InternalPeerState {
     choked: bool,     // we are choking
     interested: bool, // we are interested
+}
+
+impl Default for InternalPeerState {
+    /// Matches `init_connection` which always sends Choked/NotInterested first
+    fn default() -> Self {
+        Self {
+            choked: true,
+            interested: false,
+        }
+    }
+
 }
 
 #[derive(Debug, Default)]
@@ -426,7 +437,7 @@ impl TorrentProcessor {
                 .map(|(k, _)| Arc::clone(k))
                 .collect::<HashSet<_>>();
             let stationary_peer_set = unchoked_peers
-                .union(&interested_peers)
+                .intersection(&interested_peers)
                 .map(|k| Arc::clone(k))
                 .collect::<HashSet<_>>();
             //stationary_peer_set.sort();
