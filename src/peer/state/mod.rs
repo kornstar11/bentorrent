@@ -296,6 +296,7 @@ pub struct TorrentProcessor {
     torrent: V1Torrent,
     torrent_state: TorrentState,
     io: IoHandler,
+    config: Config,
 }
 
 impl TorrentProcessor {
@@ -307,6 +308,7 @@ impl TorrentProcessor {
             torrent,
             torrent_state,
             io,
+            config,
         }
     }
     fn into(self) -> (InnerTorrentState, IoHandler) {
@@ -323,6 +325,7 @@ impl TorrentProcessor {
             "torrent state processor starting... {}",
             hex::encode(self.our_id.as_ref())
         );
+        let config = self.config.clone();
         let (state, io) = self.into();
         let state = Arc::new(Mutex::new(state));
         let mut peer_to_tx: PeerToSender = HashMap::new();
@@ -341,7 +344,14 @@ impl TorrentProcessor {
                         // dispatch the peer connection handling task...
                         log::info!("initial messages sent to {}", hex::encode(&handshake.peer_ctx.peer_id));
                         let _ = peer_to_tx.insert(Arc::new(handshake.peer_ctx.peer_id.clone()), tx.clone());
-                        handle_peer_requests_fq.push(Self::handle_peer_msgs(Arc::clone(&state), io.clone(), rx, handshake, tx, wake_up_tx.clone()));
+                        handle_peer_requests_fq.push(Self::handle_peer_msgs(
+                            Arc::clone(&state), 
+                            io.clone(), 
+                            rx, handshake, 
+                            tx, 
+                            wake_up_tx.clone(),
+                            config.clone(),
+                        ));
                     } else {
                         log::warn!("Unable to initialize connection {:?}", handshake);
                     }
@@ -660,6 +670,7 @@ impl TorrentProcessor {
         handshake: Handshake,
         tx: Sender<Messages>,
         wake_tx: Sender<InternalStateMessage>,
+        config: Config,
     ) -> (InternalPeerId, Result<()>) {
         let peer_id = Arc::new(handshake.peer_ctx.peer_id.clone());
         let res =
@@ -669,7 +680,8 @@ impl TorrentProcessor {
                 io, 
                 rx, 
                 tx, 
-                wake_tx
+                wake_tx,
+                config,
             }).await;
         (peer_id, res)
     }

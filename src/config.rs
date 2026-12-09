@@ -24,6 +24,9 @@ pub struct Config {
     #[arg(default_value_t = 4)]
     #[arg(long)]
     pub max_deque_responses: usize,
+    #[arg(default_value_t = 30)]
+    #[arg(long)]
+    pub keep_alive_seconds: usize,
 }
 
 impl Default for Config {
@@ -36,6 +39,7 @@ impl Default for Config {
             file_handler_channel_size: 2,
             max_outstanding_requests: 128,
             max_deque_responses: 4,
+            keep_alive_seconds: 30,
         }
     }
 }

@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Result;
 use tokio::{sync::{Mutex, mpsc::{Receiver, Sender}}, time::sleep};
 
-use crate::{model::{InternalPeerId, PeerRequestedPiece}, peer::{bitfield::{BitFieldReader, BitFieldReaderIter}, protocol::{FlagMessages, Messages}, state::{InnerTorrentState, InternalStateMessage, InternalTorrentWriter}}};
+use crate::{config::Config, model::{InternalPeerId, PeerRequestedPiece}, peer::{bitfield::{BitFieldReader, BitFieldReaderIter}, protocol::{FlagMessages, Messages}, state::{InnerTorrentState, InternalStateMessage, InternalTorrentWriter}}};
 use crate::unlock_and_send;
 
 pub struct PeerConnectionParams {
@@ -12,13 +12,15 @@ pub struct PeerConnectionParams {
     pub rx: Receiver<Messages>,
     pub tx: Sender<Messages>,
     pub wake_tx: Sender<InternalStateMessage>,
+    pub config: Config,
 }
 
 pub async fn run_peer_connection(params: PeerConnectionParams) -> Result<()> {
     let tx = params.tx.clone();
+    let config = params.config.clone();
     let peer_handling_task = tokio::spawn(inner_handle_peer_msgs(params));
     tokio::select! {
-        _ = keep_alive_task(tx) => {
+        _ = keep_alive_task(tx, config.keep_alive_seconds) => {
             Ok(())
         },
         peer_handling_res = peer_handling_task => {
@@ -27,10 +29,10 @@ pub async fn run_peer_connection(params: PeerConnectionParams) -> Result<()> {
     }
 }
 
-async fn keep_alive_task(tx: Sender<Messages>) {
+async fn keep_alive_task(tx: Sender<Messages>, keep_alive_seconds: usize) {
     while let Ok(_) = tx.send(Messages::KeepAlive).await {
         log::trace!("Keep-alive sent...");
-        let _ = sleep(Duration::from_secs(1)).await; // todo config
+        let _ = sleep(Duration::from_secs(keep_alive_seconds as _)).await; // todo config
     }
 }
 ///
@@ -44,7 +46,8 @@ async fn inner_handle_peer_msgs(
         io,
         mut rx,
         tx,
-        wake_tx
+        wake_tx,
+        config: _
     } = params;
     let hex_peer_id = hex::encode(peer_id.as_ref());
     log::info!("Starting torrent processing for peer={}", hex_peer_id);
