@@ -9,7 +9,6 @@ use crate::peer::io::IoHandler;
 use crate::peer::protocol::{FlagMessages, Handshake};
 use crate::peer::state::peer::{PeerConnectionParams, run_peer_connection};
 use crate::peer::state::piece::PieceBlockTracker;
-use crate::unlock_and_send;
 use anyhow::Result;
 use bytes::BytesMut;
 use futures::StreamExt;
@@ -296,17 +295,19 @@ pub struct TorrentProcessor {
     torrent: V1Torrent,
     torrent_state: TorrentState,
     io: IoHandler,
+    config: Config,
 }
 
 impl TorrentProcessor {
     pub fn new(config: Config, our_id: InternalPeerId, torrent: V1Torrent, io: IoHandler) -> Self {
         let torrent_state =
-            TorrentState::new(&torrent.info.pieces, config);
+            TorrentState::new(&torrent.info.pieces, config.clone());
         Self {
             our_id,
             torrent,
             torrent_state,
             io,
+            config,
         }
     }
     fn into(self) -> (InnerTorrentState, IoHandler) {
@@ -323,6 +324,7 @@ impl TorrentProcessor {
             "torrent state processor starting... {}",
             hex::encode(self.our_id.as_ref())
         );
+        let config = self.config.clone();
         let (state, io) = self.into();
         let state = Arc::new(Mutex::new(state));
         let mut peer_to_tx: PeerToSender = HashMap::new();
@@ -341,7 +343,14 @@ impl TorrentProcessor {
                         // dispatch the peer connection handling task...
                         log::info!("initial messages sent to {}", hex::encode(&handshake.peer_ctx.peer_id));
                         let _ = peer_to_tx.insert(Arc::new(handshake.peer_ctx.peer_id.clone()), tx.clone());
-                        handle_peer_requests_fq.push(Self::handle_peer_msgs(Arc::clone(&state), io.clone(), rx, handshake, tx, wake_up_tx.clone()));
+                        handle_peer_requests_fq.push(Self::handle_peer_msgs(
+                            Arc::clone(&state), 
+                            io.clone(), 
+                            rx, handshake, 
+                            tx, 
+                            wake_up_tx.clone(),
+                            config.clone(),
+                        ));
                     } else {
                         log::warn!("Unable to initialize connection {:?}", handshake);
                     }
@@ -390,9 +399,7 @@ impl TorrentProcessor {
                     if !expired.is_empty() { // TODO handle expired requests
                         // TODO Queue cancel message for this peer
                         log::warn!("Expired requests: {}", expired.len());
-                        unlock_and_send!(wake_up_tx, locked_state, {
-                            InternalStateMessage::Wakeup
-                        });
+                        let _ = wake_up_tx.try_send(InternalStateMessage::Wakeup);
                     }
                 }
                 else => break,
@@ -455,10 +462,20 @@ impl TorrentProcessor {
 
                 combined_peers.append(&mut peers_that_left);
 
-                for (peer_id, choked) in combined_peers {
-                    if let Some(peer) = locked_state.torrent_state.peers.get_mut(&peer_id) {
-                        peer.choked = choked;
-                    }
+                let chokes_to_send = combined_peers
+                    .into_iter()
+                    .map(|(peer_id, choked)| {
+                        if let Some(peer) = locked_state.torrent_state.peers.get_mut(&peer_id) {
+                            peer.choked = choked;
+                        }
+                        (peer_id, choked)
+
+                    })
+                    .collect::<Vec<_>>();
+                // unlocking over async boundry
+                drop(locked_state);
+
+                for (peer_id, choked) in chokes_to_send {
                     if let Some(tx) = peer_to_tx.get(&peer_id) {
                         let msg = match choked {
                             true => FlagMessages::Choke,
@@ -505,17 +522,17 @@ impl TorrentProcessor {
             let to_deq = locked_state.torrent_state.config.max_deque_responses;
             let mut deque = vec![];
             let mut dequed_cnt = 0;
-            while let Some(dq) = locked_state
-                .torrent_state
-                .outstanding_peer_requests
-                .pop_front()
-            {
-                if dequed_cnt >= to_deq {
-                    break;
+            while dequed_cnt < to_deq {
+                if let Some(dq) = locked_state
+                    .torrent_state
+                    .outstanding_peer_requests
+                    .pop_front() {
+                        dequed_cnt += 1;
+                        deque.push(dq);
+                        continue;
                 }
-                dequed_cnt += 1;
-                deque.push(dq);
-            }
+                break;
+            } 
             deque
         };
 
@@ -650,6 +667,7 @@ impl TorrentProcessor {
         handshake: Handshake,
         tx: Sender<Messages>,
         wake_tx: Sender<InternalStateMessage>,
+        config: Config,
     ) -> (InternalPeerId, Result<()>) {
         let peer_id = Arc::new(handshake.peer_ctx.peer_id.clone());
         let res =
@@ -659,7 +677,8 @@ impl TorrentProcessor {
                 io, 
                 rx, 
                 tx, 
-                wake_tx
+                wake_tx,
+                config,
             }).await;
         (peer_id, res)
     }
