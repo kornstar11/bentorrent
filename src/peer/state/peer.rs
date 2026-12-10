@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Result;
 use tokio::{sync::{Mutex, mpsc::{Receiver, Sender}}, time::sleep};
 
-use crate::{model::{InternalPeerId, PeerRequestedPiece}, peer::{bitfield::{BitFieldReader, BitFieldReaderIter}, protocol::{FlagMessages, Messages}, state::{InnerTorrentState, InternalStateMessage, InternalTorrentWriter}}};
+use crate::{config::Config, model::{InternalPeerId, PeerRequestedPiece}, peer::{bitfield::{BitFieldReader, BitFieldReaderIter}, protocol::{FlagMessages, Messages}, state::{InnerTorrentState, InternalStateMessage, InternalTorrentWriter}}};
 use crate::unlock_and_send;
 
 pub struct PeerConnectionParams {
@@ -12,19 +12,28 @@ pub struct PeerConnectionParams {
     pub rx: Receiver<Messages>,
     pub tx: Sender<Messages>,
     pub wake_tx: Sender<InternalStateMessage>,
+    pub config: Config,
 }
 
 pub async fn run_peer_connection(params: PeerConnectionParams) -> Result<()> {
     let tx = params.tx.clone();
+    let config = params.config.clone();
     let peer_handling_task = tokio::spawn(inner_handle_peer_msgs(params));
-    keep_alive_task(tx).await;
-    peer_handling_task.await?
+    tokio::select! {
+        _ = keep_alive_task(tx, config.keep_alive_seconds) => {
+            Ok(())
+        },
+        peer_handling_res = peer_handling_task => {
+            peer_handling_res?
+        }
+    }
 }
 
-async fn keep_alive_task(tx: Sender<Messages>) {
-    while let Ok(_) = tx.send(Messages::KeepAlive).await {
+async fn keep_alive_task(tx: Sender<Messages>, keep_alive_seconds: usize) {
+    loop {
+        let _ = sleep(Duration::from_secs(keep_alive_seconds as _)).await; // todo config
+        if let Err(_) = tx.send(Messages::KeepAlive).await {break;}
         log::trace!("Keep-alive sent...");
-        let _ = sleep(Duration::from_secs(1)).await; // todo config
     }
 }
 ///
@@ -38,7 +47,8 @@ async fn inner_handle_peer_msgs(
         io,
         mut rx,
         tx,
-        wake_tx
+        wake_tx,
+        config: _
     } = params;
     let hex_peer_id = hex::encode(peer_id.as_ref());
     log::info!("Starting torrent processing for peer={}", hex_peer_id);
@@ -70,8 +80,8 @@ async fn inner_handle_peer_msgs(
                 unlock_and_send!(wake_tx, state, InternalStateMessage::Wakeup);
             }
             Messages::Have { piece_index } => {
-                let mut state = state.lock().await;
                 let interest_change = {
+                    let mut state = state.lock().await;
                     state
                         .torrent_state
                         .add_pieces_for_peer(Arc::clone(&peer_id), vec![piece_index])
