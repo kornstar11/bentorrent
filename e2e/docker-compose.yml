@@ -1,0 +1,81 @@
+# End-to-end swarm: bentorrent against real Transmission clients.
+#
+#   seed_net:  tracker, seeder,  bentorrent
+#   leech_net: tracker, leecher, bentorrent
+#
+# The seeder and leecher share no network, so the leecher can only finish the
+# download if bentorrent pulls pieces from the seeder AND uploads them to the
+# leecher. A leecher PASS therefore proves both directions work.
+#
+#   docker compose -f e2e/docker-compose.yml up --build --exit-code-from leecher
+#
+# Exit code 0 = leecher got the whole file and the sha256 matched.
+name: bentorrent-e2e
+
+x-test-file: &test-file
+  FILE_NAME: ${FILE_NAME:-bentorrent-e2e.bin}
+  SIZE_MB: ${SIZE_MB:-64}
+  PIECE_KB: ${PIECE_KB:-256}
+  TRACKER_URL: http://tracker:6969/announce
+
+services:
+  tracker:
+    build: ./tracker
+    environment:
+      ANNOUNCE_INTERVAL: "30"
+      MIN_PEERS: "2" # healthy once seeder + leecher have announced
+    networks: [seed_net, leech_net]
+    ports:
+      - "6969:6969" # curl localhost:6969/stats
+
+  seeder:
+    build: ./transmission
+    command: seed
+    environment: *test-file
+    depends_on:
+      tracker: { condition: service_started }
+    volumes:
+      - shared:/shared
+    networks: [seed_net]
+    ports:
+      - "9091:9091" # Transmission web UI for the seeder
+
+  leecher:
+    build: ./transmission
+    command: leech
+    environment:
+      <<: *test-file
+      LEECH_TIMEOUT: ${LEECH_TIMEOUT:-600}
+    depends_on:
+      tracker: { condition: service_started }
+    volumes:
+      - shared:/shared:ro
+      - leecher_data:/data
+    networks: [leech_net]
+    ports:
+      - "9092:9091" # Transmission web UI for the leecher
+
+  bentorrent:
+    build:
+      context: ..
+      dockerfile: e2e/bentorrent.Dockerfile
+    # bentorrent announces exactly once at startup, so wait until the tracker
+    # already knows about both Transmission peers.
+    depends_on:
+      tracker: { condition: service_healthy }
+    command: ["-f", "/shared/${FILE_NAME:-bentorrent-e2e.bin}.torrent"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - shared:/shared:ro
+      - bentorrent_data:/downloads
+    networks: [seed_net, leech_net]
+
+networks:
+  seed_net: {}
+  leech_net: {}
+
+volumes:
+  shared: {}
+  leecher_data: {}
+  bentorrent_data: {}
