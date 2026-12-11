@@ -13,6 +13,7 @@ use anyhow::Result;
 use bytes::BytesMut;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use tokio::sync::mpsc::error::TrySendError;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -552,10 +553,32 @@ impl TorrentProcessor {
             } 
             (deque, inner_peer_requests_dequed)
         };
-
+        let mut reque = vec![];
         for dq in dequed {
             if let Some(tx) = peer_to_tx.get(&dq.peer_id) {
-                let block = io.read(dq.index, dq.begin, dq.length).await?;
+                match tx.try_reserve() {
+                    Ok(permit) => {
+                        let block = io.read(dq.index, dq.begin, dq.length).await?;
+                        permit.send(Messages::Piece {
+                            index: dq.index,
+                            begin: dq.begin,
+                            block,
+                        });
+                    },
+                    Err(TrySendError::Full(_)) => { //requeue
+                        reque.push(dq);
+                    },
+                    _ => {
+                        log::debug!("Missing peer...");
+                        continue;
+                    }
+                    
+                }
+                if let Ok(permit) = tx.try_reserve() { // ensure we have the permit before reading from disk.
+                } else { //requeue
+                }
+                // let block = io.read(dq.index, dq.begin, dq.length).await?;
+                /* 
                 if let Err(_) = tx
                     .send(Messages::Piece {
                         index: dq.index,
@@ -564,9 +587,8 @@ impl TorrentProcessor {
                     })
                     .await
                 {
-                    log::debug!("Missing peer...");
-                    continue;
                 }
+                */
                 let _ = Arc::clone(&inner_peer_requests_dequed).fetch_add(1, Ordering::Relaxed);
             }
         }
