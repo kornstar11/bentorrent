@@ -13,6 +13,7 @@ use anyhow::Result;
 use bytes::BytesMut;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use tokio::sync::mpsc::error::TrySendError;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -552,22 +553,38 @@ impl TorrentProcessor {
             } 
             (deque, inner_peer_requests_dequed)
         };
-
+        let mut reque = vec![];
         for dq in dequed {
             if let Some(tx) = peer_to_tx.get(&dq.peer_id) {
-                let block = io.read(dq.index, dq.begin, dq.length).await?;
-                if let Err(_) = tx
-                    .send(Messages::Piece {
-                        index: dq.index,
-                        begin: dq.begin,
-                        block,
-                    })
-                    .await
-                {
-                    log::debug!("Missing peer...");
-                    continue;
+                match tx.try_reserve() { //attempt to get permit, before reading from disk
+                    Ok(permit) => {
+                        let _ = inner_peer_requests_dequed.fetch_add(1, Ordering::Relaxed);
+                        let block = io.read(dq.index, dq.begin, dq.length).await?;
+                        permit.send(Messages::Piece {
+                            index: dq.index,
+                            begin: dq.begin,
+                            block,
+                        });
+                    },
+                    Err(TrySendError::Full(_)) => { //requeue
+                        reque.push(dq);
+                    },
+                    _ => {
+                        log::debug!("Missing peer...");
+                        continue;
+                    }
+                    
                 }
-                let _ = Arc::clone(&inner_peer_requests_dequed).fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        if !reque.is_empty() {
+            let mut locked_state = state.lock().await; // should be a closure or class method on outstanding_peer_requests
+            for rq in reque.into_iter() {
+            locked_state
+                .torrent_state
+                .outstanding_peer_requests
+                .push_front(rq);
             }
         }
 
