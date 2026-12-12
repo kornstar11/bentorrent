@@ -558,6 +558,7 @@ impl TorrentProcessor {
             if let Some(tx) = peer_to_tx.get(&dq.peer_id) {
                 match tx.try_reserve() {
                     Ok(permit) => {
+                        let _ = inner_peer_requests_dequed.fetch_add(1, Ordering::Relaxed);
                         let block = io.read(dq.index, dq.begin, dq.length).await?;
                         permit.send(Messages::Piece {
                             index: dq.index,
@@ -574,22 +575,16 @@ impl TorrentProcessor {
                     }
                     
                 }
-                if let Ok(permit) = tx.try_reserve() { // ensure we have the permit before reading from disk.
-                } else { //requeue
-                }
-                // let block = io.read(dq.index, dq.begin, dq.length).await?;
-                /* 
-                if let Err(_) = tx
-                    .send(Messages::Piece {
-                        index: dq.index,
-                        begin: dq.begin,
-                        block,
-                    })
-                    .await
-                {
-                }
-                */
-                let _ = Arc::clone(&inner_peer_requests_dequed).fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        if !reque.is_empty() {
+            let mut locked_state = state.lock().await; // should be a closure or class method on outstanding_peer_requests
+            for rq in reque.into_iter() {
+            locked_state
+                .torrent_state
+                .outstanding_peer_requests
+                .push_front(rq);
             }
         }
 
