@@ -556,7 +556,7 @@ impl TorrentProcessor {
         let mut reque = vec![];
         for dq in dequed {
             if let Some(tx) = peer_to_tx.get(&dq.peer_id) {
-                match tx.try_reserve() {
+                match tx.try_reserve() { //attempt to get permit, before reading from disk
                     Ok(permit) => {
                         let _ = inner_peer_requests_dequed.fetch_add(1, Ordering::Relaxed);
                         let block = io.read(dq.index, dq.begin, dq.length).await?;
